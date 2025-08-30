@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/access/Ownable.sol";
+
+// Uniswap V3 Interfaces for Base Network
+interface ISwapRouter {
+    struct ExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;
+        address recipient;
+        uint256 deadline;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+        uint160 sqrtPriceLimitX96;
+    }
+
+    function exactInputSingle(ExactInputSingleParams calldata params)
+        external
+        payable
+        returns (uint256 amountOut);
+}
+
+interface IQuoter {
+    function quoteExactInputSingle(
+        address tokenIn,
+        address tokenOut,
+        uint24 fee,
+        uint256 amountIn,
+        uint160 sqrtPriceLimitX96
+    ) external returns (uint256 amountOut);
+}
+
+interface IWETH9 {
+    function deposit() external payable;
+    function withdraw(uint256) external;
+    function balanceOf(address) external view returns (uint256);
+    function transfer(address to, uint256 value) external returns (bool);
+}
+
+contract BaseTradingArenaV3 is ReentrancyGuard, Ownable {
+    
+    // Base Network Uniswap V3 addresses
+    ISwapRouter public constant swapRouter = ISwapRouter(0x2626664c2603336E57B271c5C0b26F421741e481);
+    IQuoter public constant quoter = IQuoter(0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a);
+    address public constant WETH9 = 0x4200000000000000000000000000000000000006;
+
+    // Common Base network token addresses
+    address public constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
+    address public constant DAI = 0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb;
+
+    // Pool fees
+    uint24 public constant LOW_FEE = 500;      // 0.05%
+    uint24 public constant MEDIUM_FEE = 3000;  // 0.30%
+    uint24 public constant HIGH_FEE = 10000;   // 1.00%
+
+    struct Trader {
+        address traderAddress;
+        string name;
+        uint256 totalProfit;
+        uint256 totalTrades;
+        uint256 winCount;
+        uint256 level;
+        uint256 xp;
+        uint256 copiers;
+        uint256 totalVolume;
+        bool isActive;
+    }
+
+    struct Trade {
+        address trader;
+        address tokenIn;
+        address tokenOut;
+        uint256 amountIn;
+        uint256 amountOut;
+        uint256 timestamp;
+        bool isProfit;
+        uint256 profitAmount;
+        uint24 fee;
+    }
+
+    struct CopySettings {
+        address copier;
+        address trader;
+        uint256 allocatedAmount;
+        uint256 maxTradeSize;
+        uint256 minTradeSize;
+        bool isActive;
+        uint256 totalCopied;
+        uint256 totalProfit;
+        uint256 slippageTolerance; // in basis points (100 = 1%)
+    }
+
+    struct TradingPair {
+        address tokenA;
+        address tokenB;
+        uint24 fee;
+        bool isActive;
+        uint256 minTradeAmount;
+    }
+
+    struct DailyChallenge {
+        uint256 challengeId;
+        string description;
+        uint256 targetCount;
+        uint256 xpReward;
+        bool isActive;
+    }
+
+    struct UserChallenge {
+        address user;
+        uint256 challengeId;
+        uint256 currentCount;
+        bool isCompleted;
+    }
+
+    // State variables
+    mapping(address => Trader) public traders;
+    mapping(address => mapping(address => CopySettings)) public copySettings;
+    mapping(uint256 => Trade) public trades;
+    mapping(bytes32 => TradingPair) public tradingPairs;
+    mapping(address => uint256[]) public userTrades;
+    mapping(uint256 => DailyChallenge) public dailyChallenges;
+    mapping(address => mapping(uint256 => UserChallenge)) public userChallenges;
+    mapping(address => uint256) public userStreaks;
+    mapping(address => uint256) public lastActivity;
+    mapping(address => address) public referrals;
+    mapping(address => uint256) public referralCount;
+    
+    address[] public activeTraders;
+    bytes32[] public activePairs;
+    uint256 public tradeCounter;
+    uint256 public challengeCounter;
+    
+    // Platform settings
+    uint256 public platformFee = 200; // 2%
+    uint256 public copyFee = 100; // 1%
+    uint256 public maxSlippage = 1000; // 10%
+    uint256 public minTradeAmount = 1e6; // $1 USDC minimum
+
+    // Events
+    event TraderRegistered(address indexed trader, string name);
+    event TradeExecuted(
+        address indexed trader,
+        uint256 indexed tradeId,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut,
+        uint256 profitAmount,
+        bool isProfit
+    );
+    
+    event CopyTradeExecuted(
+        address indexed copier,
+        address indexed originalTrader,
+        uint256 indexed tradeId,
+        uint256 copyAmount,
+        uint256 copyProfit
+    );
+    
+    event CopySettingsUpdated(
+        address indexed copier, 
+        address indexed trader, 
+        uint256 allocatedAmount
+    );
+    
+    event LevelUp(address indexed user, uint256 newLevel);
+    event ChallengeCompleted(address indexed user, uint256 challengeId, uint256 xpReward);
+    event TradingPairAdded(address indexed tokenA, address indexed tokenB, uint24 fee);
+    event QuoteRequested(address tokenIn, address tokenOut, uint256 amountIn, uint256 quote);
+
+    constructor() Ownable(msg.sender) {
+        // Add initial trading pairs
+        _addTradingPair(WETH9, USDC, MEDIUM_FEE);
+        _addTradingPair(WETH9, DAI, MEDIUM_FEE);
+        _addTradingPair(USDC, DAI, LOW_FEE);
+        
+        // Create initial challenges
+        _createInitialChallenges();
+    }
+
+    // Register trader with optional referrer
+    function registerTrader(string memory _name, address _referrer) external {
+        require(!traders[msg.sender].isActive, "Already registered");
+        require(bytes(_name).length > 0, "Name required");
+
+        traders[msg.sender] = Trader({
+            traderAddress: msg.sender,
+            name: _name,
+            totalProfit: 0,
+            totalTrades: 0,
+            winCount: 0,
+            level: 1,
+            xp: 0,
+            copiers: 0,
+            totalVolume: 0,
+            isActive: true
+        });
+
+        activeTraders.push(msg.sender);
+        
+        // Handle referral
+        if (_referrer != address(0) && _referrer != msg.sender && traders[_referrer].isActive) {
+            referrals[msg.sender] = _referrer;
+            referralCount[_referrer] += 1;
+            
+            // Give XP bonus to both
+            _addXP(msg.sender, 50);
+            _addXP(_referrer, 100);
+        }
+        
+        // Update streak
+        _updateStreak(msg.sender);
+        
+        emit TraderRegistered(msg.sender, _name);
+    }
+
+    // Get quote from Uniswap V3
+    function getQuote(
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint24 fee
+    ) external returns (uint256 amountOut) {
+        require(amountIn > 0, "Invalid amount");
+        
+        try quoter.quoteExactInputSingle(
+            tokenIn,
+            tokenOut,
+            fee,
+            amountIn,
+            0
+        ) returns (uint256 quote) {
+            amountOut = quote;
+            emit QuoteRequested(tokenIn, tokenOut, amountIn, quote);
+        } catch {
+            revert("Quote failed");
+        }
+    }
+
+    // Execute swap through Uniswap V3
+    function executeSwap(
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOutMinimum,
+        uint24 fee
+    ) external payable nonReentrant returns (uint256 amountOut) {
+        require(traders[msg.sender].isActive, "Not registered");
+        require(amountIn >= minTradeAmount, "Amount too small");
+        require(_isValidPair(tokenIn, tokenOut, fee), "Invalid trading pair");
+
+        // Handle ETH/WETH conversion
+        if (tokenIn == WETH9 && msg.value > 0) {
+            require(msg.value == amountIn, "ETH amount mismatch");
+            IWETH9(WETH9).deposit{value: msg.value}();
+        } else {
+            IERC20(tokenIn).transferFrom(msg.sender, address(this), amountIn);
+        }
+
+        // Approve token for swap
+        IERC20(tokenIn).approve(address(swapRouter), amountIn);
+
+        // Execute swap
+        ISwapRouter.ExactInputSingleParams memory params = ISwapRouter.ExactInputSingleParams({
+            tokenIn: tokenIn,
+            tokenOut: tokenOut,
+            fee: fee,
+            recipient: msg.sender,
+            deadline: block.timestamp + 300, // 5 minutes
+            amountIn: amountIn,
+            amountOutMinimum: amountOutMinimum,
+            sqrtPriceLimitX96: 0
+        });
+
+        try swapRouter.exactInputSingle{value: msg.value}(params) returns (uint256 _amountOut) {
+            amountOut = _amountOut;
+        } catch {
+            revert("Swap failed");
+        }
+
+        // Calculate profit/loss (simplified)
+        bool isProfit = amountOut > amountIn;
+        uint256 profitAmount = isProfit ? amountOut - amountIn : amountIn - amountOut;
+
+        // Record trade
+        _recordTrade(msg.sender, tokenIn, tokenOut, amountIn, amountOut, isProfit, profitAmount, fee);
+
+        // Execute copy trades
+        _executeCopyTrades(msg.sender, tokenIn, tokenOut, amountIn, amountOut, fee);
+
+        return amountOut;
+    }
+
+    // Set copy trading settings
+    function setCopySettings(
+        address _trader,
+        uint256 _allocatedAmount,
+        uint256 _maxTradeSize,
+        uint256 _minTradeSize,
+        uint256 _slippageTolerance
+    ) external {
+        require(traders[_trader].isActive, "Trader not active");
+        require(_slippageTolerance <= maxSlippage, "Slippage too high");
+        require(_minTradeSize >= minTradeAmount, "Min trade too small");
+        require(_maxTradeSize >= _minTradeSize, "Invalid trade sizes");
+
+        CopySettings storage settings = copySettings[msg.sender][_trader];
+        
+        if (!settings.isActive) {
+            traders[_trader].copiers += 1;
+        }
+
+        settings.copier = msg.sender;
+        settings.trader = _trader;
+        settings.allocatedAmount = _allocatedAmount;
+        settings.maxTradeSize = _maxTradeSize;
+        settings.minTradeSize = _minTradeSize;
+        settings.slippageTolerance = _slippageTolerance;
+        settings.isActive = true;
+
+        emit CopySettingsUpdated(msg.sender, _trader, _allocatedAmount);
+    }
+
+    // Internal functions
+    function _recordTrade(
+        address trader,
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOut,
+        bool isProfit,
+        uint256 profitAmount,
+        uint24 fee
+    ) internal {
+        tradeCounter += 1;
+        
+        trades[tradeCounter] = Trade({
+            trader: trader,
+            tokenIn: tokenIn,
+            tokenOut: tokenOut,
+            amountIn: amountIn,
+            amountOut: amountOut,
+            timestamp: block.timestamp,
+            isProfit: isProfit,
+            profitAmount: profitAmount,
+            fee: fee
+        });
+
+        userTrades[trader].push(tradeCounter);
+
+        // Update trader stats
+        Trader storage traderData = traders[trader];
+        traderData.totalTrades += 1;
+        traderData.totalVolume += amountIn;
+        
+        if (isProfit) {
+            traderData.totalProfit += profitAmount;
+            traderData.winCount += 1;
+        }
+
+        // Add XP
+        uint256 xpGain = _calculateXPGain(amountIn, isProfit, profitAmount);
+        _addXP(trader, xpGain);
+
+        // Update streak
+        _updateStreak(trader);
+        
+        // Update challenges
+        _updateChallenges(trader);
+
+        emit TradeExecuted(trader, tradeCounter, tokenIn, tokenOut, amountIn, amountOut, profitAmount, isProfit);
+    }
+
+    function _executeCopyTrades(
+        address originalTrader,
+        address tokenIn,
+        address tokenOut,
+        uint256 originalAmountIn,
+        uint256 originalAmountOut,
+        uint24 fee
+    ) internal {
+        // Simplified copy trade execution
+        for (uint i = 0; i < activeTraders.length && i < 50; i++) { // Limit to prevent gas issues
+            address copier = activeTraders[i];
+            CopySettings storage settings = copySettings[copier][originalTrader];
+
+            if (settings.isActive && settings.allocatedAmount > 0) {
+                uint256 copyAmount = (originalAmountIn * settings.allocatedAmount) / 10000;
+                
+                if (copyAmount >= settings.minTradeSize && 
+                    copyAmount <= settings.maxTradeSize) {
+                    
+                    // Update copy settings
+                    settings.totalCopied += copyAmount;
+                    
+                    // Emit copy trade event (actual execution would be more complex)
+                    emit CopyTradeExecuted(copier, originalTrader, tradeCounter, copyAmount, 0);
+                }
+            }
+        }
+    }
+
+    function _addXP(address user, uint256 xp) internal {
+        traders[user].xp += xp;
+        uint256 newLevel = (traders[user].xp / 250) + 1;
+        if (newLevel > traders[user].level) {
+            traders[user].level = newLevel;
+            emit LevelUp(user, newLevel);
+        }
+    }
+
+    function _updateStreak(address user) internal {
+        uint256 lastActivityDay = lastActivity[user] / 86400;
+        uint256 currentDay = block.timestamp / 86400;
+        
+        if (currentDay == lastActivityDay + 1) {
+            userStreaks[user] += 1;
+        } else if (currentDay != lastActivityDay) {
+            userStreaks[user] = 1;
+        }
+        
+        lastActivity[user] = block.timestamp;
+        
+        // Streak rewards
+        if (userStreaks[user] % 7 == 0) {
+            _addXP(user, 100); // Weekly bonus
+        }
+    }
+
+    function _updateChallenges(address user) internal {
+        // Update trade-related challenges
+        for (uint i = 1; i <= challengeCounter; i++) {
+            if (dailyChallenges[i].isActive) {
+                UserChallenge storage userChallenge = userChallenges[user][i];
+                
+                if (!userChallenge.isCompleted) {
+                    userChallenge.user = user;
+                    userChallenge.challengeId = i;
+                    userChallenge.currentCount += 1;
+                    
+                    if (userChallenge.currentCount >= dailyChallenges[i].targetCount) {
+                        userChallenge.isCompleted = true;
+                        _addXP(user, dailyChallenges[i].xpReward);
+                        emit ChallengeCompleted(user, i, dailyChallenges[i].xpReward);
+                    }
+                }
+            }
+        }
+    }
+
+    function _calculateXPGain(uint256 amountIn, bool isProfit, uint256 profitAmount) internal pure returns (uint256) {
+        uint256 baseXP = amountIn / 1e6; // 1 XP per $1 traded
+        if (isProfit) {
+            uint256 profitBonus = profitAmount / 1e5; // Extra XP for profit
+            return baseXP + profitBonus + 25;
+        }
+        return baseXP + 10;
+    }
+
+    function _addTradingPair(address tokenA, address tokenB, uint24 fee) internal {
+        bytes32 pairKey = keccak256(abi.encodePacked(tokenA, tokenB, fee));
+        tradingPairs[pairKey] = TradingPair({
+            tokenA: tokenA,
+            tokenB: tokenB,
+            fee: fee,
+            isActive: true,
+            minTradeAmount: minTradeAmount
+        });
+        activePairs.push(pairKey);
+        emit TradingPairAdded(tokenA, tokenB, fee);
+    }
+
+    function _isValidPair(address tokenA, address tokenB, uint24 fee) internal view returns (bool) {
+        bytes32 pairKey = keccak256(abi.encodePacked(tokenA, tokenB, fee));
+        bytes32 reversePairKey = keccak256(abi.encodePacked(tokenB, tokenA, fee));
+        return tradingPairs[pairKey].isActive || tradingPairs[reversePairKey].isActive;
+    }
+
+    function _createInitialChallenges() internal {
+        challengeCounter = 1;
+        dailyChallenges[challengeCounter] = DailyChallenge({
+            challengeId: challengeCounter,
+            description: "Make 3 profitable trades",
+            targetCount: 3,
+            xpReward: 50,
+            isActive: true
+        });
+        
+        challengeCounter = 2;
+        dailyChallenges[challengeCounter] = DailyChallenge({
+            challengeId: challengeCounter,
+            description: "Copy a top trader",
+            targetCount: 1,
+            xpReward: 30,
+            isActive: true
+        });
+    }
+
+    // Public view functions
+    function getTraderInfo(address _trader) external view returns (
+        string memory name,
+        uint256 totalProfit,
+        uint256 totalTrades,
+        uint256 winRate,
+        uint256 level,
+        uint256 xp,
+        uint256 copiers
+    ) {
+        Trader memory trader = traders[_trader];
+        uint256 winRate = trader.totalTrades > 0 ? (trader.winCount * 100) / trader.totalTrades : 0;
+        
+        return (
+            trader.name,
+            trader.totalProfit,
+            trader.totalTrades,
+            winRate,
+            trader.level,
+            trader.xp,
+            trader.copiers
+        );
+    }
+
+    function getLeaderboard(uint256 _limit) external view returns (address[] memory) {
+        uint256 limit = _limit > activeTraders.length ? activeTraders.length : _limit;
+        address[] memory leaderboard = new address[](limit);
+        
+        for (uint256 i = 0; i < limit; i++) {
+            leaderboard[i] = activeTraders[i];
+        }
+        
+        return leaderboard;
+    }
+
+    function getUserTrades(address user, uint256 limit) external view returns (uint256[] memory) {
+        uint256[] memory userTradeIds = userTrades[user];
+        uint256 start = userTradeIds.length > limit ? userTradeIds.length - limit : 0;
+        uint256[] memory recentTrades = new uint256[](userTradeIds.length - start);
+        
+        for (uint256 i = start; i < userTradeIds.length; i++) {
+            recentTrades[i - start] = userTradeIds[i];
+        }
+        
+        return recentTrades;
+    }
+
+    // Emergency functions
+    function emergencyWithdraw(address token) external onlyOwner {
+        if (token == address(0)) {
+            payable(owner()).transfer(address(this).balance);
+        } else {
+            IERC20(token).transfer(owner(), IERC20(token).balanceOf(address(this)));
+        }
+    }
+
+    receive() external payable {}
+}

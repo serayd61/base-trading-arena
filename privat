@@ -1,0 +1,9 @@
+# Private key (Metamask'tan alacaksın)
+PRIVATE_KEY=db5eab4d12d3d64eecc23c5d2ee52acb8fd2b1b65c5f296e0c9ef650a61b9fd2
+
+# Basescan API key (şimdilik boş bırakabilirsin)
+BASESCAN_API_KEY=
+
+# RPC URLs (varsayılan değerler)
+BASE_RPC_URL=https://mainnet.base.org
+BASE_SEPOLIA_RPC_URL=https://sepolia.base.org
