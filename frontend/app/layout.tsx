@@ -1,14 +1,11 @@
-'use client';
-
 import './globals.css';
-import { WagmiProvider } from 'wagmi';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { RainbowKitProvider } from '@rainbow-me/rainbowkit';
-import { config } from '../lib/wagmi';
-
+import { Providers } from './providers';
 import '@rainbow-me/rainbowkit/styles.css';
 
-const queryClient = new QueryClient();
+export const metadata = {
+  title: 'Base Trading Arena',
+  description: 'Trade, Earn XP, Climb the Leaderboard on Base',
+};
 
 export default function RootLayout({
   children,
@@ -18,13 +15,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body>
-        <WagmiProvider config={config}>
-          <QueryClientProvider client={queryClient}>
-            <RainbowKitProvider>
-              {children}
-            </RainbowKitProvider>
-          </QueryClientProvider>
-        </WagmiProvider>
+        <Providers>
+          {children}
+        </Providers>
       </body>
     </html>
   );

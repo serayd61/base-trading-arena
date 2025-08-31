@@ -1,12 +1,10 @@
-import { createConfig, http } from 'wagmi';
-import { base, baseSepolia } from 'wagmi/chains';
-import { injected } from 'wagmi/connectors';
 
-export const config = createConfig({
+import { getDefaultConfig } from '@rainbow-me/rainbowkit';
+import { base, baseSepolia } from 'wagmi/chains';
+
+export const config = getDefaultConfig({
+  appName: 'Base Trading Arena',
+  projectId: '0c0fb23eafad8370668288d0185d7c91',
   chains: [base, baseSepolia],
-  connectors: [injected()],
-  transports: {
-    [base.id]: http(),
-    [baseSepolia.id]: http(),
-  },
+  ssr: false,
 });
