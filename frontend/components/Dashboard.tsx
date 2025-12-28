@@ -1,16 +1,17 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { TrendingUp, Trophy, Target, Users, Zap, Star, Wallet } from 'lucide-react';
+import { TrendingUp, Trophy, Target, Users, Star, Wallet } from 'lucide-react';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import { useAccount } from 'wagmi';
+import RealTrading from './RealTrading';
 
 const Dashboard = () => {
   const [xp, setXp] = useState(150);
   const [level, setLevel] = useState(2);
   const [totalTrades, setTotalTrades] = useState(12);
-  const [isTrading, setIsTrading] = useState(false);
   const [dailyTrades, setDailyTrades] = useState(3);
+  const [totalVolume, setTotalVolume] = useState(2500); // USD
   const [mounted, setMounted] = useState(false);
   
   // Wallet bağlantısı durumu
@@ -21,57 +22,50 @@ const Dashboard = () => {
     setMounted(true);
   }, []);
 
-  const handleTestTrade = async () => {
-    if (!isConnected) {
-      alert('Please connect your wallet first!');
-      return;
-    }
-
-    setIsTrading(true);
-    
-    // Simulate trade delay
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    // Random XP between 15-45
-    const xpGained = Math.floor(Math.random() * 30) + 15;
-    
+  // Handle successful real trades
+  const handleTradeSuccess = (xpGained: number, tradeVolume?: number) => {
     setXp(prev => prev + xpGained);
     setTotalTrades(prev => prev + 1);
     setDailyTrades(prev => prev + 1);
+    
+    if (tradeVolume) {
+      setTotalVolume(prev => prev + tradeVolume);
+    }
     
     // Check level up
     const newLevel = Math.floor((xp + xpGained) / 100) + 1;
     if (newLevel > level) {
       setLevel(newLevel);
-      alert(`🎉 Level UP! You're now level ${newLevel}! +${xpGained} XP gained!`);
-    } else {
-      alert(`✅ Trade successful! +${xpGained} XP gained!`);
     }
-    
-    setIsTrading(false);
   };
 
   const xpProgress = (xp % 100);
 
-  // Mock challenges
+  // Mock challenges (updated for real trading)
   const challenges = [
-    { id: 1, title: "Daily Trader", desc: "Complete 5 trades today", progress: dailyTrades, target: 5, reward: 100 },
-    { id: 2, title: "XP Hunter", desc: "Earn 200 XP", progress: xp, target: 200, reward: 50 },
-    { id: 3, title: "Consistency", desc: "Trade for 3 days straight", progress: 1, target: 3, reward: 150 }
+    { id: 1, title: "Daily Trader", desc: "Complete 5 real trades today", progress: dailyTrades, target: 5, reward: 100 },
+    { id: 2, title: "Volume Beast", desc: "Trade $5000 total volume", progress: totalVolume, target: 5000, reward: 200 },
+    { id: 3, title: "Multi-Pair Master", desc: "Trade 3 different pairs", progress: 1, target: 3, reward: 150 }
   ];
 
-  // Mock leaderboard
+  // Mock leaderboard with volume
   const topTraders = [
-    { rank: 1, address: "0x1234...5678", xp: 2450, level: 25 },
-    { rank: 2, address: "0x2345...6789", xp: 2100, level: 22 },
-    { rank: 3, address: "0x3456...7890", xp: 1890, level: 19 },
+    { rank: 1, address: "0x1234...5678", xp: 2450, level: 25, volume: 45000 },
+    { rank: 2, address: "0x2345...6789", xp: 2100, level: 22, volume: 38000 },
+    { rank: 3, address: "0x3456...7890", xp: 1890, level: 19, volume: 32000 },
     { 
       rank: 4, 
       address: mounted && address ? `${address.slice(0, 6)}...${address.slice(-4)}` : "You", 
       xp: xp, 
-      level: level 
+      level: level,
+      volume: totalVolume
     }
   ];
+
+  // Calculate user rank based on volume
+  const userRank = topTraders.findIndex(trader => 
+    trader.address.includes(address?.slice(0, 6) || 'none')
+  ) + 1;
 
   // Loading state için
   if (!mounted) {
@@ -95,7 +89,7 @@ const Dashboard = () => {
             <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-400 to-purple-500 bg-clip-text text-transparent mb-2">
               Base Trading Arena
             </h1>
-            <p className="text-gray-400">Trade, Earn XP, Climb the Leaderboard</p>
+            <p className="text-gray-400">Trade Real Tokens, Earn XP, Climb the Leaderboard</p>
           </div>
           <div className="flex items-center gap-4">
             <ConnectButton />
@@ -105,11 +99,16 @@ const Dashboard = () => {
         {/* Wallet Status */}
         {isConnected && (
           <div className="mb-6 bg-green-900/20 border border-green-500/30 rounded-lg p-4">
-            <div className="flex items-center">
-              <Wallet className="w-5 h-5 text-green-400 mr-2" />
-              <span className="text-green-400 font-semibold">
-                Wallet Connected: {address?.slice(0, 6)}...{address?.slice(-4)}
-              </span>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center">
+                <Wallet className="w-5 h-5 text-green-400 mr-2" />
+                <span className="text-green-400 font-semibold">
+                  Wallet Connected: {address?.slice(0, 6)}...{address?.slice(-4)}
+                </span>
+              </div>
+              <div className="text-sm text-gray-300">
+                Network: Base Mainnet
+              </div>
             </div>
           </div>
         )}
@@ -119,11 +118,31 @@ const Dashboard = () => {
             <div className="flex items-center">
               <Wallet className="w-5 h-5 text-red-400 mr-2" />
               <span className="text-red-400 font-semibold">
-                Please connect your wallet to start trading
+                Connect your wallet to start real trading on Base
               </span>
             </div>
           </div>
         )}
+
+        {/* Stats Banner */}
+        <div className="mb-8 grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="bg-blue-900/20 border border-blue-500/30 rounded-lg p-4 text-center">
+            <div className="text-2xl font-bold text-blue-400">{userRank > 0 ? `#${userRank}` : '#---'}</div>
+            <div className="text-sm text-gray-400">Your Rank</div>
+          </div>
+          <div className="bg-green-900/20 border border-green-500/30 rounded-lg p-4 text-center">
+            <div className="text-2xl font-bold text-green-400">${totalVolume.toLocaleString()}</div>
+            <div className="text-sm text-gray-400">Total Volume</div>
+          </div>
+          <div className="bg-purple-900/20 border border-purple-500/30 rounded-lg p-4 text-center">
+            <div className="text-2xl font-bold text-purple-400">{totalTrades}</div>
+            <div className="text-sm text-gray-400">Total Trades</div>
+          </div>
+          <div className="bg-yellow-900/20 border border-yellow-500/30 rounded-lg p-4 text-center">
+            <div className="text-2xl font-bold text-yellow-400">{xp}</div>
+            <div className="text-sm text-gray-400">Total XP</div>
+          </div>
+        </div>
 
         {/* Main Dashboard Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
@@ -156,6 +175,11 @@ const Dashboard = () => {
                 <span className="text-purple-400 font-semibold">{dailyTrades}</span>
               </div>
 
+              <div className="flex justify-between">
+                <span className="text-gray-300">Volume Traded:</span>
+                <span className="text-yellow-400 font-semibold">${totalVolume.toLocaleString()}</span>
+              </div>
+
               {/* XP Progress Bar */}
               <div className="mt-6">
                 <div className="flex justify-between text-sm mb-2">
@@ -172,64 +196,20 @@ const Dashboard = () => {
             </div>
           </div>
 
-          {/* Test Trading Card */}
-          <div className="bg-gray-800 rounded-xl p-6 border border-gray-700">
-            <h2 className="text-xl font-semibold mb-4 flex items-center">
-              <TrendingUp className="w-5 h-5 text-green-400 mr-2" />
-              Test Trading
-            </h2>
-            
-            <div className="mb-6">
-              <div className="bg-gray-700 rounded-lg p-4 mb-4">
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-green-400 mb-1">ETH/USDC</div>
-                  <div className="text-gray-400 text-sm">Simulated Pair</div>
-                </div>
-              </div>
-
-              <button
-                onClick={handleTestTrade}
-                disabled={isTrading || !isConnected}
-                className={`w-full py-4 px-4 rounded-lg font-semibold text-lg transition-all duration-300 ${
-                  !isConnected
-                    ? 'bg-gray-600 cursor-not-allowed opacity-50'
-                    : isTrading 
-                    ? 'bg-gray-600 cursor-not-allowed' 
-                    : 'bg-gradient-to-r from-green-500 to-blue-500 hover:from-green-600 hover:to-blue-600 shadow-lg hover:shadow-xl'
-                }`}
-              >
-                {!isConnected ? (
-                  <div className="flex items-center justify-center">
-                    <Wallet className="w-5 h-5 mr-2" />
-                    Connect Wallet First
-                  </div>
-                ) : isTrading ? (
-                  <div className="flex items-center justify-center">
-                    <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white mr-2"></div>
-                    Trading...
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-center">
-                    <Zap className="w-5 h-5 mr-2" />
-                    Execute Test Trade
-                  </div>
-                )}
-              </button>
-
-              <div className="mt-4 text-center text-sm text-gray-400">
-                {isConnected 
-                  ? "Earn 15-45 XP per trade • No real funds required"
-                  : "Connect your wallet to start trading"
-                }
-              </div>
-            </div>
+          {/* Real Trading Card */}
+          <div className="lg:col-span-2">
+            <RealTrading onTradeSuccess={handleTradeSuccess} />
           </div>
+        </div>
 
+        {/* Secondary Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+          
           {/* Quick Leaderboard Card */}
           <div className="bg-gray-800 rounded-xl p-6 border border-gray-700">
             <h2 className="text-xl font-semibold mb-4 flex items-center">
               <Trophy className="w-5 h-5 text-yellow-400 mr-2" />
-              Top Traders
+              Top Volume Traders
             </h2>
             
             <div className="space-y-3">
@@ -250,13 +230,14 @@ const Dashboard = () => {
                       <div className="font-medium text-sm">
                         {trader.address.includes('0x') && address && trader.address.includes(address.slice(0, 6)) ? 'You' : trader.address}
                       </div>
-                      <div className="text-xs text-gray-400">Level {trader.level}</div>
+                      <div className="text-xs text-gray-400">Level {trader.level} • {trader.xp} XP</div>
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-blue-400 font-semibold text-sm">
-                      {trader.xp} XP
+                    <div className="text-green-400 font-semibold text-sm">
+                      ${trader.volume.toLocaleString()}
                     </div>
+                    <div className="text-xs text-gray-400">Volume</div>
                   </div>
                 </div>
               ))}
@@ -265,6 +246,68 @@ const Dashboard = () => {
             <button className="w-full mt-4 bg-gray-700 hover:bg-gray-600 py-2 px-4 rounded-lg text-sm transition-colors">
               View Full Leaderboard
             </button>
+          </div>
+
+          {/* Trading Pairs Info */}
+          <div className="bg-gray-800 rounded-xl p-6 border border-gray-700">
+            <h2 className="text-xl font-semibold mb-4 flex items-center">
+              <TrendingUp className="w-5 h-5 text-blue-400 mr-2" />
+              Available Pairs
+            </h2>
+            
+            <div className="space-y-3">
+              <div className="flex justify-between items-center p-3 bg-gray-700 rounded-lg">
+                <div className="flex items-center">
+                  <div className="w-8 h-8 bg-gradient-to-r from-blue-500 to-purple-500 rounded-full flex items-center justify-center text-xs font-bold mr-3">
+                    ETH
+                  </div>
+                  <div>
+                    <div className="font-semibold">WETH/USDC</div>
+                    <div className="text-xs text-gray-400">Most Popular</div>
+                  </div>
+                </div>
+                <div className="text-green-400 font-semibold">
+                  +2.5%
+                </div>
+              </div>
+
+              <div className="flex justify-between items-center p-3 bg-gray-700 rounded-lg">
+                <div className="flex items-center">
+                  <div className="w-8 h-8 bg-gradient-to-r from-purple-500 to-pink-500 rounded-full flex items-center justify-center text-xs font-bold mr-3">
+                    DGN
+                  </div>
+                  <div>
+                    <div className="font-semibold">DEGEN/WETH</div>
+                    <div className="text-xs text-gray-400">High Volatility</div>
+                  </div>
+                </div>
+                <div className="text-red-400 font-semibold">
+                  -1.2%
+                </div>
+              </div>
+
+              <div className="flex justify-between items-center p-3 bg-gray-700 rounded-lg">
+                <div className="flex items-center">
+                  <div className="w-8 h-8 bg-gradient-to-r from-green-500 to-blue-500 rounded-full flex items-center justify-center text-xs font-bold mr-3">
+                    USD
+                  </div>
+                  <div>
+                    <div className="font-semibold">USDC/WETH</div>
+                    <div className="text-xs text-gray-400">Stable Pair</div>
+                  </div>
+                </div>
+                <div className="text-gray-400 font-semibold">
+                  +0.1%
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 p-3 bg-blue-900/20 border border-blue-500/30 rounded-lg">
+              <div className="text-center text-sm">
+                <div className="text-blue-400 font-semibold">💡 Pro Tip</div>
+                <div className="text-gray-300 mt-1">Higher volume trades earn more XP!</div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -297,7 +340,10 @@ const Dashboard = () => {
                     </div>
                   </div>
                   <span className="text-sm text-gray-400">
-                    {Math.min(challenge.progress, challenge.target)}/{challenge.target}
+                    {challenge.id === 2 
+                      ? `$${Math.min(challenge.progress, challenge.target).toLocaleString()}/$${challenge.target.toLocaleString()}`
+                      : `${Math.min(challenge.progress, challenge.target)}/${challenge.target}`
+                    }
                   </span>
                 </div>
 
@@ -307,7 +353,10 @@ const Dashboard = () => {
                   </button>
                 ) : (
                   <div className="text-center text-sm text-gray-400">
-                    {challenge.target - challenge.progress} more to complete
+                    {challenge.id === 2 
+                      ? `$${(challenge.target - challenge.progress).toLocaleString()} more to complete`
+                      : `${challenge.target - challenge.progress} more to complete`
+                    }
                   </div>
                 )}
               </div>
@@ -336,7 +385,7 @@ const Dashboard = () => {
               <div className="flex justify-between items-center">
                 <div>
                   <div className="font-mono text-sm">0x1234...5678</div>
-                  <div className="text-xs text-green-400">ROI: +45.2% | 234 followers</div>
+                  <div className="text-xs text-green-400">ROI: +45.2% | $85K volume</div>
                 </div>
                 <button className="bg-gray-600 px-3 py-1 rounded text-sm cursor-not-allowed">
                   Follow
@@ -348,7 +397,7 @@ const Dashboard = () => {
               <div className="flex justify-between items-center">
                 <div>
                   <div className="font-mono text-sm">0x2345...6789</div>
-                  <div className="text-xs text-green-400">ROI: +38.7% | 187 followers</div>
+                  <div className="text-xs text-green-400">ROI: +38.7% | $72K volume</div>
                 </div>
                 <button className="bg-gray-600 px-3 py-1 rounded text-sm cursor-not-allowed">
                   Follow
